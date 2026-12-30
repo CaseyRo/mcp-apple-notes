@@ -760,7 +760,7 @@ class NoteStoreReader:
     def find_note_identifier_by_title(self, title: str, folder: str | None = None) -> str | None:
         """Return the ZIDENTIFIER (UUID) of the most-recently-created note matching *title*.
 
-        Used right after an AppleScript/Shortcut create to obtain the UUID needed
+        Used right after an AppleScript create to obtain the UUID needed
         for an ``applenotes://showNote?identifier=<UUID>`` deep-link.
 
         Args:

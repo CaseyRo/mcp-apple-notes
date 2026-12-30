@@ -77,8 +77,7 @@ def _build_note_url(title: str, folder: str | None = None) -> str:
     """Look up the ZIDENTIFIER of a newly-created note and build a deep-link.
 
     Retries for up to 3 seconds because Apple Notes may not flush the new row
-    to NoteStore.sqlite immediately after the AppleScript/Shortcut create
-    completes.
+    to NoteStore.sqlite immediately after the AppleScript create completes.
 
     Returns ``applenotes://showNote?identifier=<UUID>`` on success,
     or ``applenotes://`` if the identifier cannot be found (partial success).

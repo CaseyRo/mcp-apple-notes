@@ -1,5 +1,5 @@
-"""Regression tests for Bug 2: create_note / create_recipe_note must return
-a proper applenotes://showNote?identifier=<UUID> URL.
+"""Regression tests for Bug 2: create_note must return a proper
+applenotes://showNote?identifier=<UUID> URL.
 
 These tests mock AppleScript execution and the NoteStore lookup so they
 run without a live Apple Notes installation.
