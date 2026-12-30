@@ -36,7 +36,6 @@ from mcp_apple_notes.server import (  # noqa: E402
 # clients depend on. If this dict needs to change, it is a breaking change.
 _EXPECTED_PARAMS = {
     "create_note": {"title", "body", "folder"},
-    "create_recipe_note": {"title", "body_html", "image_url", "video_url"},
     "list_folders": set(),
     "list_notes": {"folder", "limit", "offset", "sort_by"},
     "list_tags": set(),
@@ -111,7 +110,7 @@ def test_resources_registered() -> None:
 
 def test_prompts_registered() -> None:
     names = {p.name for p in asyncio.run(server.mcp.list_prompts())}
-    assert {"capture_recipe", "triage_notes"} <= names
+    assert names == {"triage_notes"}
 
 
 # --- structured output models accept the reader's dict shapes --------------

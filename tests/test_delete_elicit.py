@@ -26,10 +26,8 @@ os.environ.setdefault("APPLE_NOTES_MCP_HOST", "127.0.0.1")
 os.environ.setdefault("APPLE_NOTES_MCP_API_KEY", "")
 
 from mcp_apple_notes import server  # noqa: E402
-from fastmcp.exceptions import ToolError  # noqa: E402
 from mcp_apple_notes.server import (  # noqa: E402
     WriteResult,
-    tool_create_recipe_note,
     tool_delete_note,
 )
 
@@ -147,14 +145,3 @@ def test_delete_proceeds_when_elicit_never_answers(captured_delete, monkeypatch)
     result = asyncio.run(tool_delete_note(note_id=51, ctx=ctx))
     assert result.success is True
     assert captured_delete == [51]
-
-
-@pytest.mark.parametrize("action", ["decline", "cancel"])
-def test_text_only_recipe_aborts_on_decline_or_cancel(monkeypatch, action):
-    """C5: cancel is treated like decline; the Shortcut never runs."""
-    ran: list[dict] = []
-    monkeypatch.setattr(server, "_run_shortcut", lambda p: ran.append(p) or {"success": True})
-    ctx = _FakeCtx(action)
-    with pytest.raises(ToolError, match="declined"):
-        asyncio.run(tool_create_recipe_note(title="Soup", body_html="<p>x</p>", ctx=ctx))
-    assert ran == []

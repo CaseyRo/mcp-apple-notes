@@ -9,7 +9,6 @@ An MCP server that gives AI assistants access to Apple Notes on a Mac. Reads and
 - FastMCP 4 (`fastmcp>=4.0.10,<5.0.0`, installed by `uv sync`)
 - Full Disk Access for the Python interpreter that runs the server (to read `NoteStore.sqlite`)
 - Automation permission for Notes.app (for the AppleScript write tools)
-- For `create_recipe_note` only: a macOS Shortcut named "Sammler Recipe Note" that accepts a JSON payload
 
 ## Install
 
@@ -180,19 +179,6 @@ Create a new note in Apple Notes.
 
 **Returns:** `{ success, note_id, title, folder }`
 
-#### `create_recipe_note`
-
-Create a recipe note with optional image and video via the "Sammler Recipe Note" macOS Shortcut.
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `title` | str | required | Recipe title |
-| `body_html` | str | required | HTML-formatted recipe body |
-| `image_url` | str | `""` | URL to cover image |
-| `video_url` | str | `""` | URL to video (H.264 MP4) |
-
-**Returns:** `{ success, title }`
-
 #### `update_note`
 
 Replace a note's body in place. The note keeps its title (as the heading, the way `create_note` writes it), its `note_id` and its folder. Annotated non-destructive and idempotent.
@@ -244,10 +230,10 @@ Move a note to Recently Deleted.
 
 ```
                          server.py (FastMCP)
-                 ┌───────────┼───────────────┐
-                 │           │               │
-          notestore.py   applescript      shortcuts
-          (SQLite read)  _bridge.py       (recipe)
+                 ┌───────────┤
+                 │           │
+          notestore.py   applescript
+          (SQLite read)  _bridge.py
                  │           │
           ┌──────┴──────┐   ├── create_note()
           │ NoteStore   │   ├── get_note_html()
@@ -266,7 +252,7 @@ Move a note to Recently Deleted.
           └─ FTS5 index (:memory:, rebuilt on mtime change)
 ```
 
-All read tools query `NoteStore.sqlite` directly in read-only mode (`?mode=ro`). Write and management tools use AppleScript subprocess calls. The `create_recipe_note` tool uses the macOS Shortcuts framework.
+All read tools query `NoteStore.sqlite` directly in read-only mode (`?mode=ro`). Write and management tools use AppleScript subprocess calls.
 
 ### NoteStore.sqlite
 
@@ -311,7 +297,7 @@ Attachment metadata (that they exist) is visible, but file contents, thumbnails,
 ## Resources and prompts
 
 - Resources: `notes://stats`, `notes://folders`, `notes://tags` (the same data as `get_stats`, `list_folders` and `list_tags`).
-- Prompts: `capture_recipe`, `triage_notes`.
+- Prompts: `triage_notes`.
 
 ## Usage telemetry
 

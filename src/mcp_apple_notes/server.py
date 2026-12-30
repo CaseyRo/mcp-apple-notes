@@ -8,12 +8,8 @@ and AppleScript.
 
 import asyncio
 import hmac
-import json
 import logging
-import os
-import subprocess
 import sys
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
@@ -86,7 +82,7 @@ def _create_server() -> FastMCP:
         "instructions": (
             "MCP server for Apple Notes on macOS. Reads come straight from "
             "NoteStore.sqlite (read-only, sub-100ms); writes go through "
-            "AppleScript / Shortcuts.\n\n"
+            "AppleScript.\n\n"
             "Orientation first — prefer the ambient resources over a tool call:\n"
             "  notes://stats    overview counts + notes-per-folder\n"
             "  notes://folders  the folder tree with note counts\n"
@@ -98,8 +94,7 @@ def _create_server() -> FastMCP:
             "    contain the literal #tag).\n"
             "  - Read one note in full: get_note(note_id) using a numeric note_id\n"
             "    from any list/search result.\n"
-            "  - Create plain text: create_note. Create a rich recipe note with\n"
-            "    image/video attachments: create_recipe_note.\n"
+            "  - Create: create_note.\n"
             "  - Edit in place: update_note (replace the body) or append_to_note\n"
             "    (add to the end). Never delete + recreate to edit; when these\n"
             "    refuse a note, leave it for the user to edit in Notes.\n"
@@ -745,211 +740,6 @@ async def tool_delete_note(note_id: int, ctx: Context | None = None) -> WriteRes
     return WriteResult(**result)
 
 
-def _validate_url(url: str) -> None:
-    """Validate that a URL uses an allowed scheme and host."""
-    from urllib.parse import urlparse
-
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"Disallowed URL scheme: {parsed.scheme!r}")
-    hostname = (parsed.hostname or "").lower()
-    if hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or hostname.startswith(
-        "169.254."
-    ):
-        raise ValueError("Disallowed URL host")
-
-
-def _download_to_temp(url: str, suffix: str) -> str:
-    """Download a URL to a temp file and return the local path.
-
-    For Instagram/video URLs, uses yt-dlp with H.264 format preference.
-    For regular HTTP URLs (images), uses urllib.
-    """
-    _validate_url(url)
-    import tempfile
-
-    media_dir = Path(tempfile.gettempdir()) / "sammler-notes-media"
-    media_dir.mkdir(exist_ok=True)
-
-    filename = f"media-{os.getpid()}-{id(url)}{suffix}"
-    filepath = media_dir / filename
-
-    # Detect if this is a video URL that needs yt-dlp
-    is_video_url = any(x in url for x in ["instagram.com/reel", "instagram.com/p", "youtube.com", "tiktok.com"])
-
-    if is_video_url and suffix in (".mp4", ".mov", ".webm"):
-        logger.info("Downloading video via yt-dlp: %s", url[:80])
-        result = subprocess.run(
-            ["yt-dlp", "-o", str(filepath), "--force-overwrites",
-             "--merge-output-format", "mp4", url],
-            capture_output=True, text=True, timeout=120,
-        )
-        if result.returncode != 0:
-            logger.error("yt-dlp failed: %s", result.stderr[:200])
-            raise RuntimeError(f"yt-dlp download failed: {result.stderr[:100]}")
-
-        # Check codec — Apple Notes needs H.264, yt-dlp may produce VP9
-        probe = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_streams", str(filepath)],
-            capture_output=True, text=True, timeout=10,
-        )
-        if probe.returncode == 0 and "vp9" in probe.stdout.lower():
-            logger.info("Converting VP9 to H.264 for Apple Notes compatibility")
-            h264_path = filepath.with_suffix(".h264.mp4")
-            conv = subprocess.run(
-                ["ffmpeg", "-y", "-i", str(filepath), "-c:v", "libx264",
-                 "-c:a", "aac", "-movflags", "+faststart", str(h264_path)],
-                capture_output=True, text=True, timeout=120,
-            )
-            if conv.returncode == 0:
-                os.unlink(str(filepath))
-                os.rename(str(h264_path), str(filepath))
-                logger.info("Converted to H.264: %d bytes", filepath.stat().st_size)
-            else:
-                logger.warning("H.264 conversion failed, using original: %s", conv.stderr[:100])
-    else:
-        import urllib.request
-        logger.info("Downloading %s to %s", url[:80], filepath)
-        urllib.request.urlretrieve(url, str(filepath))
-
-    logger.info("Downloaded %d bytes", filepath.stat().st_size)
-    return str(filepath)
-
-
-def _start_media_server(serve_dir: str, port: int = 18765) -> subprocess.Popen:
-    """Start a tiny HTTP server in serve_dir, returns the process."""
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", serve_dir],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    import time
-    time.sleep(0.5)
-    return proc
-
-
-def _run_shortcut(payload: dict) -> dict:
-    """Run the 'Sammler Recipe Note' macOS Shortcut with a JSON payload."""
-    payload_json = json.dumps(payload)
-    logger.info("Running Shortcut 'Sammler Recipe Note' for: %s", payload.get("title", "?"))
-
-    result = subprocess.run(
-        ["shortcuts", "run", "Sammler Recipe Note"],
-        input=payload_json,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-
-    if result.returncode != 0:
-        error_msg = result.stderr.strip() or "Unknown shortcut error"
-        logger.error("Shortcut failed: %s", error_msg)
-        return {"success": False, "error": error_msg}
-
-    logger.info("Shortcut completed successfully")
-    return {"success": True, "title": payload.get("title", "")}
-
-
-@mcp.tool(
-    name="create_recipe_note",
-    title="Create Recipe Note",
-    tags={"write"},
-    annotations={
-        "title": "Create Recipe Note",
-        "read_only_hint": False,
-        "destructive_hint": False,
-        "idempotent_hint": False,
-        # Downloads remote media (yt-dlp/HTTP) and runs a macOS Shortcut.
-        "open_world_hint": True,
-    },
-)
-async def tool_create_recipe_note(
-    title: str,
-    body_html: str,
-    image_url: str = "",
-    video_url: str = "",
-    ctx: Context | None = None,
-) -> WriteResult:
-    """[notes] Create a recipe note in Apple Notes with optional image and video.
-
-    Uses the 'Sammler Recipe Note' macOS Shortcut to create a note with
-    rich HTML content and media attachments. Media is downloaded from the
-    provided URLs, served via a temporary local HTTP server, and the
-    Shortcut fetches them using 'Get Contents of URL'.
-
-    This is a multi-stage, potentially minutes-long job (download → optional
-    ffmpeg transcode → Shortcut run).
-
-    When both media URLs are empty it asks to confirm a text-only note; a
-    decline or cancel aborts, no answer within 5 s proceeds.
-
-    Args:
-        title: Recipe title (becomes the note name).
-        body_html: HTML-formatted recipe body (ingredients, instructions, etc.).
-        image_url: HTTP URL to the cover image (downloaded locally first). Empty to skip.
-        video_url: HTTP URL to the video (must be H.264 MP4). Empty to skip.
-
-    Returns:
-        A WriteResult with success status, title, and an applenotes:// deep-link.
-    """
-    # A recipe note with no media is valid, but both URLs empty is usually a
-    # dropped URL: confirm. Decline, cancel or "no" aborts (C5).
-    if not image_url and not video_url and not await _confirm(
-        ctx, "No image_url or video_url provided. Create a text-only recipe note?"
-    ):
-        raise ToolError("Recipe note creation declined; no media supplied.")
-
-    media_files: list[str] = []
-    http_server = None
-    try:
-        # Download media from remote URLs to local temp files
-        if image_url:
-            img_path = await asyncio.to_thread(_download_to_temp, image_url, ".jpg")
-            media_files.append(img_path)
-
-        if video_url:
-            vid_path = await asyncio.to_thread(_download_to_temp, video_url, ".mp4")
-            media_files.append(vid_path)
-
-        # Build shortcut payload — only include keys when we have files
-        payload: dict = {"title": title, "bodyHtml": body_html}
-
-        if media_files:
-            # Start temp HTTP server serving the download directory
-            serve_dir = str(Path(media_files[0]).parent)
-            http_server = await asyncio.to_thread(_start_media_server, serve_dir, 18765)
-
-            if image_url:
-                payload["imagePath"] = f"http://127.0.0.1:18765/{Path(media_files[0]).name}"
-            if video_url:
-                vid_file = media_files[-1]
-                payload["videoPath"] = f"http://127.0.0.1:18765/{Path(vid_file).name}"
-
-        result = await asyncio.to_thread(_run_shortcut, payload)
-        if result.get("success"):
-            # Augment the shortcut result with an applenotes:// deep-link.
-            # _run_shortcut has no access to the note's ZIDENTIFIER; look it up
-            # from NoteStore.sqlite now that the Shortcut has completed.
-            from .applescript_bridge import _build_note_url
-            url = await asyncio.to_thread(_build_note_url, title, "Recipes")
-            result["url"] = url
-        else:
-            raise ToolError(
-                f"Shortcut failed for recipe {title!r}: {result.get('error', 'unknown error')}"
-            )
-        return WriteResult(**result)
-
-    finally:
-        if http_server:
-            http_server.terminate()
-            http_server.wait(timeout=5)
-        for f in media_files:
-            try:
-                os.unlink(f)
-            except OSError:
-                pass
-
-
 # ------------------------------------------------------------------
 # Resources — ambient reference data the client can pin as context
 # instead of spending a tool round-trip on orientation queries.
@@ -1006,44 +796,6 @@ async def resource_tags() -> TagList:
 # ------------------------------------------------------------------
 # Prompts — guided multi-step workflows for this server's signature jobs.
 # ------------------------------------------------------------------
-
-
-@mcp.prompt(
-    name="capture_recipe",
-    title="Capture a recipe into Apple Notes",
-    tags={"write"},
-)
-def prompt_capture_recipe(
-    source: str = "",
-    title: str = "",
-) -> str:
-    """Guide the model through capturing a recipe (optionally from a URL/reel)
-    into the Recipes folder with image and video attachments.
-
-    Args:
-        source: The recipe source — a URL (e.g. an Instagram reel) or pasted text.
-        title: Optional desired note title; leave blank to derive one.
-    """
-    target = f"the source: {source}" if source else "the recipe the user provides"
-    title_hint = (
-        f'Use the title "{title}".'
-        if title
-        else "Derive a short, descriptive title from the recipe."
-    )
-    return (
-        "You are capturing a recipe into Apple Notes using this server.\n\n"
-        f"1. Gather the recipe from {target}. If it is a media URL "
-        "(Instagram reel, YouTube, TikTok), keep the original URL — "
-        "create_recipe_note can download the video and a cover image.\n"
-        "2. Structure the body as clean HTML: an <h2> for Ingredients with a "
-        "<ul> list, then an <h2> for Instructions with an <ol> list. Keep it "
-        "concise and faithful to the source.\n"
-        f"3. {title_hint}\n"
-        "4. Call create_recipe_note with title, body_html, and (when available) "
-        "image_url and/or video_url. The note lands in the Recipes folder and "
-        "you get back an applenotes:// deep-link.\n"
-        "5. Report the deep-link so the user can open the note."
-    )
 
 
 @mcp.prompt(
